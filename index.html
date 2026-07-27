@@ -1,0 +1,440 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0">
+<title>Token Relay Market — Fraud Network Visualizer</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:#0a0e17;color:#c8d6e5;font-family:'Segoe UI',system-ui,sans-serif;overflow:hidden;height:100vh}
+#ui{position:absolute;top:0;left:0;right:0;z-index:10;display:flex;flex-direction:column;align-items:center}
+#title{text-align:center;padding:8px 0 2px;font-size:15px;font-weight:700;letter-spacing:1.5px;color:#00d4ff;text-shadow:0 0 10px rgba(0,212,255,.4)}
+#subtitle{font-size:10px;color:#556;margin-bottom:4px;letter-spacing:.5px}
+#modes{display:flex;gap:6px;padding:2px 0}
+.mbtn{background:#141c2a;border:1px solid #1e2d42;color:#667;padding:5px 10px;border-radius:14px;font-size:10px;cursor:pointer;transition:all .2s;letter-spacing:.3px}
+.mbtn:hover{border-color:#00d4ff;color:#00d4ff}
+.mbtn.active{background:#00d4ff22;border-color:#00d4ff;color:#00d4ff;box-shadow:0 0 8px rgba(0,212,255,.3)}
+#hud{position:absolute;bottom:8px;left:8px;right:8px;z-index:10;display:flex;justify-content:space-between;font-size:9px;color:#445;pointer-events:none}
+#log{position:absolute;bottom:28px;left:8px;z-index:10;font-size:9px;color:#445;pointer-events:none;max-width:260px}
+#log div{margin-bottom:1px;opacity:.7}
+canvas{display:block;cursor:crosshair}
+</style>
+</head>
+<body>
+<div id="ui">
+<div id="title">TOKEN RELAY MARKET</div>
+<div id="subtitle">Fraud Network Visualizer — 4-Mode Canvas Dashboard</div>
+<div id="modes">
+<button class="mbtn active" data-mode="network">NETWORK</button>
+<button class="mbtn" data-mode="timeline">TIMELINE</button>
+<button class="mbtn" data-mode="radar">RADAR</button>
+<button class="mbtn" data-mode="simulate">SIMULATE</button>
+</div>
+</div>
+<div id="hud"><span id="hudL"></span><span id="hudR"></span></div>
+<div id="log"></div>
+<canvas id="c"></canvas>
+<script>
+(function(){
+'use strict';
+var C=document.getElementById('c'),X=C.getContext('2d');
+var W,H;
+function resize(){W=C.width=innerWidth;H=C.height=innerHeight}
+resize();addEventListener('resize',resize);
+
+// Seeded PRNG
+function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;var t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+var rng=mulberry32(42);
+function rand(){return rng()}
+function randRange(a,b){return a+rand()*(b-a)}
+function pick(arr){return arr[Math.floor(rand()*arr.length)]}
+
+// Mode state
+var MODE=0,modes=['network','timeline','radar','simulate'];
+function setMode(i){
+if(i<0||i>3)return;
+MODE=i;
+document.querySelectorAll('.mbtn').forEach(function(b,bj){b.classList.toggle('active',bj===i)});
+addLog('Mode switched to '+modes[i].toUpperCase());
+}
+document.querySelectorAll('.mbtn').forEach(function(b,i){b.onclick=function(){setMode(i)}});
+
+// Touch swipe
+var tx=0;
+C.addEventListener('touchstart',function(e){tx=e.touches[0].clientX});
+C.addEventListener('touchend',function(e){var d=e.changedTouches[0].clientX-tx;if(Math.abs(d)>40)setMode(MODE+(d>0?-1:1))});
+document.addEventListener('keydown',function(e){if(e.key==='ArrowLeft')setMode(MODE-1);if(e.key==='ArrowRight')setMode(MODE+1)});
+
+// Log
+var logE=document.getElementById('log');
+var logs=[];
+function addLog(m){logs.push({t:Date.now(),m:m});if(logs.length>8)logs.shift();renderLog()}
+function renderLog(){var h='';for(var i=0;i<logs.length;i++){h+='<div>'+logs[i].m+'</div>'}logE.innerHTML=h}
+
+// Network Graph Data
+var NODE_COLORS=['#00d4ff','#ff6b6b','#ffd93d','#6bff6b','#c77dff','#ff8c42'];
+var nodes=[];
+var nodeNames=['Token Origin','Swap Router','DEX Pool A','DEX Pool B','MEV Bot 1','MEV Bot 2','Arb Agent','Bridge Out','Bridge In','Relay Hub','Liquidity Pool','Exit Node','Scraper','Indexer','Flash Bot'];
+function initNodes(){
+nodes=[];
+var cx=W/2,cy=H/2;
+for(var i=0;i<15;i++){
+var a=(i/15)*Math.PI*2;
+var r=120+rand()*80;
+nodes.push({x:cx+Math.cos(a)*r,y:cy+Math.sin(a)*r,vx:0,vy:0,r:6+i%3*2,color:NODE_COLORS[i%6],name:nodeNames[i],type:i<2?'origin':i<5?'bot':i<8?'bridge':'relay',connections:[]});
+}}
+initNodes();
+
+// Build connections
+for(var i=0;i<nodes.length;i++){
+var nc=Math.min(2+Math.floor(rand()*3),nodes.length-1);
+for(var j=0;j<nc;j++){
+var t=Math.floor(rand()*nodes.length);
+if(t!==i){nodes[i].connections.push(t);if(nodes[t].connections.indexOf(i)<0)nodes[t].connections.push(i);}
+}}
+
+// Timeline relay chains
+var chains=[];
+function initChains(){
+chains=[];
+var chainTypes=[
+{name:'Credential Relay',color:'#00d4ff',nodes:['User','Auth Server','Token Store','API Gateway','Service A','Service B'],
+durations:[12,45,30,15,8,5]},
+{name:'Payment Relay',color:'#ff6b6b',nodes:['Card','Acquirer','Processor','Issuer','Merchant','Settlement'],
+durations:[20,60,45,30,10,15]},
+{name:'SSO Relay',color:'#ffd93d',nodes:['Browser','IdP','SP-A','SP-B','SP-C','Resource'],
+durations:[8,25,12,18,10,6]},
+{name:'Session Relay',color:'#6bff6b',nodes:['Session','Cache','Worker-1','Worker-2','DB','Response'],
+durations:[15,35,22,28,40,12]}
+];
+for(var ci=0;ci<chainTypes.length;ci++){
+var ct=chainTypes[ci];
+var points=[];
+for(var ni=0;ni<ct.nodes.length;ni++){
+points.push({name:ct.nodes[ni],color:ct.color,duration:ct.durations[ni],index:ni,total:ct.nodes.length});
+}
+chains.push({name:ct.name,color:ct.color,points:points,status:'active'});
+}}
+initChains();
+
+// Radar data
+var attacks=[
+{name:'Credential Relay',latency:30,succRate:85,detectEase:40,profit:75,complex:60},
+{name:'Payment Relay',latency:55,succRate:70,detectEase:55,profit:90,complex:70},
+{name:'SSO Relay',latency:20,succRate:90,detectEase:30,profit:80,complex:45},
+{name:'Session Relay',latency:45,succRate:65,detectEase:60,profit:60,complex:50},
+{name:'Token Forging',latency:15,succRate:75,detectEase:45,profit:65,complex:80}
+];
+
+// Simulation particles
+var simParticles=[];
+function spawnParticle(){
+var src=nodes[Math.floor(rand()*nodes.length)];
+var path=[];
+var cur=nodes.indexOf(src);
+path.push(cur);
+var hops=2+Math.floor(rand()*3);
+for(var h=0;h<hops;h++){
+var avail=nodes[cur].connections;
+var next=avail[Math.floor(rand()*avail.length)];
+if(next!==undefined){path.push(next);cur=next;}
+}
+var detected=rand()>0.4;
+simParticles.push({path:path,progress:0,speed:0.01+rand()*0.015,color:detected?'#6bff6b':'#ff4444',size:3,detected:detected,hops:path.length,trail:[]});
+}
+
+// Animation state
+var time=0;
+var frame=0;
+var simSpawnTimer=0;
+
+// Drawing helpers
+function drawGlow(x,y,r,c){var g=X.createRadialGradient(x,y,0,x,y,r);g.addColorStop(0,c);g.addColorStop(1,'transparent');X.fillStyle=g;X.fillRect(x-r,y-r,r*2,r*2)}
+function drawGrid(){
+X.strokeStyle='#111a28';X.lineWidth=0.5;
+var s=40;
+for(var x=0;x<W;x+=s){X.beginPath();X.moveTo(x,0);X.lineTo(x,H);X.stroke()}
+for(var y=0;y<H;y+=s){X.beginPath();X.moveTo(0,y);X.lineTo(W,y);X.stroke()}
+}
+
+// Ambient particles
+var ambParticles=[];
+for(var i=0;i<40;i++){ambParticles.push({x:rand()*2000,y:rand()*1200,vx:(rand()-0.5)*0.3,vy:(rand()-0.5)*0.3,size:1+rand()*2,alpha:0.1+rand()*0.2})}
+
+// Mode 0: Network Graph
+function drawNetwork(){
+drawGrid();
+// Draw connections
+for(var i=0;i<nodes.length;i++){
+for(var j=0;j<nodes[i].connections.length;j++){
+var ni=nodes[i],nj=nodes[nodes[i].connections[j]];
+X.strokeStyle='#1a2540';X.lineWidth=1;
+X.beginPath();X.moveTo(ni.x,ni.y);X.lineTo(nj.x,nj.y);X.stroke();
+}
+}
+// Animated particles on edges
+for(var i=0;i<nodes.length;i++){
+var ni=nodes[i];
+for(var j=0;j<ni.connections.length;j++){
+var idx=ni.connections[j];
+var nj=nodes[idx];
+var ptime=(time*0.002+i*0.1+j*0.3)%1;
+var px=ni.x+(nj.x-ni.x)*ptime;
+var py=ni.y+(nj.y-ni.y)*ptime;
+X.fillStyle=NODE_COLORS[i%6];X.globalAlpha=0.6;
+X.beginPath();X.arc(px,py,2,0,Math.PI*2);X.fill();X.globalAlpha=1;
+}
+}
+// Draw nodes
+for(var i=0;i<nodes.length;i++){
+var n=nodes[i];
+drawGlow(n.x,n.y,20,n.color+'33');
+X.beginPath();X.arc(n.x,n.y,n.r,0,Math.PI*2);
+X.fillStyle=n.color;X.fill();
+X.strokeStyle=n.color+'88';X.lineWidth=1;X.stroke();
+// Pulse ring
+var pr=(time*0.003+i*0.5)%3;
+X.beginPath();X.arc(n.x,n.y,n.r+pr*4,0,Math.PI*2);
+X.strokeStyle=n.color+(40-pr*10|0).toString(16).padStart(2,'0');X.lineWidth=1;X.stroke();
+}
+// Labels
+X.font='9px monospace';X.fillStyle='#334';
+for(var i=0;i<nodes.length;i++){
+X.fillText(nodes[i].name,nodes[i].x+12,nodes[i].y-4);
+}
+// Force simulation
+for(var i=0;i<nodes.length;i++){
+var n=nodes[i];
+var fx=0,fy=0;
+// Repulsion
+for(var j=0;j<nodes.length;j++){
+if(i===j)continue;
+var dx=n.x-nodes[j].x,dy=n.y-nodes[j].y;
+var d=Math.sqrt(dx*dx+dy*dy)+1;
+if(d<200){fx+=dx/(d*d)*2;fy+=dy/(d*d)*2}
+}
+// Center gravity
+fx+=(W/2-n.x)*0.0005;fy+=(H/2-n.y)*0.0005;
+n.vx=n.vx*0.9+fx*0.1;n.vy=n.vy*0.9+fy*0.1;
+n.x+=n.vx;n.y+=n.vy;
+}
+document.getElementById('hudL').textContent='NODES: '+nodes.length+' | EDGES: '+nodes.reduce(function(a,n){return a+n.connections.length},0)/2;
+document.getElementById('hudR').textContent='RELAY CHAINS: '+chains.length;
+}
+
+// Mode 1: Timeline
+function drawTimeline(){
+drawGrid();
+var cy=H/2;
+var barH=50;
+var margin=60;
+var usableW=W-margin*2;
+for(var ci=0;ci<chains.length;ci++){
+var ch=chains[ci];
+var y=cy+(ci-chains.length/2)*(barH+20);
+// Bar background
+X.fillStyle='#0d1220';X.fillRect(margin,y-12,usableW,barH+24);
+X.strokeStyle='#1a2540';X.lineWidth=0.5;
+X.strokeRect(margin,y-12,usableW,barH+24);
+// Chain title
+X.font='bold 10px monospace';X.fillStyle=ch.color;
+X.fillText(ch.name,margin+5,y-14);
+// Draw chain points
+var totalDur=ch.points.reduce(function(a,p){return a+p.duration},0);
+var offsetX=margin;
+for(var pi=0;pi<ch.points.length;pi++){
+var p=ch.points[pi];
+var w=(p.duration/totalDur)*usableW;
+// Block
+X.fillStyle=ch.color+'22';
+X.fillRect(offsetX,y,w,barH);
+X.strokeStyle=ch.color+'66';X.lineWidth=1;
+X.strokeRect(offsetX,y,w,barH);
+// Label
+X.font='8px monospace';X.fillStyle='#889';
+X.fillText(p.name,offsetX+3,y+barH/2+3);
+// Duration
+X.fillStyle='#556';
+X.fillText(p.duration+'ms',offsetX+3,y+barH/2+14);
+// Animated pulse
+var pulseTime=(time*0.001+ci*2+pi*0.5)%3;
+if(pulseTime<1){
+X.fillStyle=ch.color+(30-pulseTime*25|0).toString(16).padStart(2,'0');
+X.beginPath();X.arc(offsetX+w/2,y+barH/2,3+pulseTime*5,0,Math.PI*2);X.fill();
+}
+offsetX+=w;
+}
+// Arrow between blocks
+for(var pi=0;pi<ch.points.length-1;pi++){
+var pEnd=0;
+for(var k=0;k<=pi;k++)pEnd+=ch.points[k].duration;
+var ax=margin+(pEnd/totalDur)*usableW;
+X.fillStyle='#334';
+X.beginPath();X.moveTo(ax+4,y+barH/2);X.lineTo(ax-2,y+barH/2-4);X.lineTo(ax-2,y+barH/2+4);X.fill();
+}
+}
+document.getElementById('hudL').textContent='CHAINS: '+chains.length+' | LATENCY RANGE: 12-60ms';
+document.getElementById('hudR').textContent='TOTAL RELAY TIME: '+(chains.reduce(function(a,c){return a+c.points.reduce(function(a2,p){return a2+p.duration},0)},0))+'ms combined';
+}
+
+// Mode 2: Radar
+function drawRadar(){
+var cx=W/2,cy=H/2;
+var radius=Math.min(W,H)*0.3;
+var axes=5;
+var axisNames=['Latency','Success Rate','Detection Ease','Profit','Complexity'];
+var axisAngles=[];
+for(var i=0;i<axes;i++){
+axisAngles.push(-Math.PI/2+i*(Math.PI*2/axes));
+}
+// Grid rings
+for(var ring=1;ring<=4;ring++){
+var rr=radius*ring/4;
+X.beginPath();
+for(var a=0;a<axes;a++){
+var ax=Math.cos(axisAngles[a]);var ay=Math.sin(axisAngles[a]);
+if(a===0)X.moveTo(cx+ax*rr,cy+ay*rr);
+else X.lineTo(cx+ax*rr,cy+ay*rr);
+}
+X.closePath();X.strokeStyle='#1a2540';X.lineWidth=0.5;X.stroke();
+// Label
+X.font='9px monospace';X.fillStyle='#334';
+X.fillText(axisNames[0],cx+Math.cos(axisAngles[0])*(rr+12)-20,cy+Math.sin(axisAngles[0])*(rr+12));
+}
+// Axis lines
+for(var i=0;i<axes;i++){
+X.beginPath();X.moveTo(cx,cy);X.lineTo(cx+Math.cos(axisAngles[i])*radius,cy+Math.sin(axisAngles[i])*radius);
+X.strokeStyle='#1a2540';X.lineWidth=1;X.stroke();
+X.font='9px monospace';X.fillStyle='#556';
+var lx=cx+Math.cos(axisAngles[i])*(radius+20);
+var ly=cy+Math.sin(axisAngles[i])*(radius+20);
+X.fillText(axisNames[i],lx-20,ly+3);
+}
+// Draw attack polygons
+for(var ai=0;ai<attacks.length;ai++){
+var atk=attacks[ai];
+X.beginPath();
+for(var a=0;a<axes;a++){
+var val=[atk.latency,atk.succRate,atk.detectEase,atk.profit,atk.complex][a]/100;
+var r=radius*val/100;
+var ax=Math.cos(axisAngles[a]);var ay=Math.sin(axisAngles[a]);
+var px=cx+ax*r;var py=cy+ay*r;
+if(a===0)X.moveTo(px,py);else X.lineTo(px,py);
+}
+X.closePath();
+X.fillStyle=NODE_COLORS[ai%6]+'33';X.fill();
+X.strokeStyle=NODE_COLORS[ai%6]+'88';X.lineWidth=1.5;X.stroke();
+// Vertex dots
+for(var a=0;a<axes;a++){
+var val=[atk.latency,atk.succRate,atk.detectEase,atk.profit,atk.complex][a]/100;
+var r=radius*val/100;
+X.beginPath();X.arc(cx+Math.cos(axisAngles[a])*r,cy+Math.sin(axisAngles[a])*r,3,0,Math.PI*2);
+X.fillStyle=NODE_COLORS[ai%6];X.fill();
+}
+}
+// Legend
+X.font='10px monospace';
+for(var ai=0;ai<attacks.length;ai++){
+var lx=W-160;var ly=60+ai*20;
+X.fillStyle=NODE_COLORS[ai%6];X.fillRect(lx,ly-8,10,10);
+X.fillStyle='#889';X.fillText(attacks[ai].name,lx+16,ly);
+}
+// Title
+X.font='bold 11px monospace';X.fillStyle='#00d4ff';X.textAlign='center';
+X.fillText('RELAY ATTACK COMPARISON',cx,cy+radius+50);X.textAlign='left';
+document.getElementById('hudL').textContent='ATTACKS: '+attacks.length+' | DIMENSIONS: 5';
+document.getElementById('hudR').textContent='HIGHEST PROFIT: '+attacks.reduce(function(b,a){return a.profit>b.profit?a:a},attacks[0]).name;
+}
+
+// Mode 3: Simulation
+function drawSimulation(){
+drawGrid();
+// Spawn particles periodically
+simSpawnTimer+=1/60;
+if(simSpawnTimer>0.8){simSpawnTimer=0;spawnParticle()}
+// Update and draw particles
+for(var pi=simParticles.length-1;pi>=0;pi--){
+var p=simParticles[pi];
+p.progress+=p.speed;
+if(p.progress>=1){simParticles.splice(pi,1);continue}
+// Find current segment
+var segLen=1/p.path.length;
+var segIdx=Math.floor(p.progress/segLen);
+if(segIdx>=p.path.length){simParticles.splice(pi,1);continue}
+var segStart=segIdx*segLen;
+var segProg=(p.progress-segStart)/segLen;
+var fromNode=nodes[p.path[segIdx]];
+var toNode=segIdx+1<p.path.length?nodes[p.path[segIdx+1]]:fromNode;
+var px=fromNode.x+(toNode.x-fromNode.x)*segProg;
+var py=fromNode.y+(toNode.y-fromNode.y)*segProg;
+p.trail.push({x:px,y:py,a:1});
+if(p.trail.length>30)p.trail.shift();
+// Draw trail
+for(var t=0;t<p.trail.length;t++){
+p.trail[t].a-=0.03;
+if(p.trail[t].a>0){
+X.beginPath();X.arc(p.trail[t].x,p.trail[t].y,1.5,0,Math.PI*2);
+X.fillStyle=p.color+(p.trail[t].a*40|0).toString(16).padStart(2,'0');X.fill();
+}
+}
+// Draw particle
+drawGlow(px,py,15,p.color+'44');
+X.beginPath();X.arc(px,py,p.size,0,Math.PI*2);X.fillStyle=p.color;X.fill();
+// Status text
+X.font='8px monospace';X.fillStyle=p.color;
+X.fillText(p.detected?'DETECTED':'FRAUD',px+8,py-4);
+}
+// Draw network overlay dimly
+for(var i=0;i<nodes.length;i++){
+X.beginPath();X.arc(nodes[i].x,nodes[i].y,nodes[i].r,0,Math.PI*2);
+X.fillStyle='#1a2540';X.fill();
+X.strokeStyle='#2a3550';X.lineWidth=0.5;X.stroke();
+}
+// Stats
+X.font='11px monospace';X.fillStyle='#00d4ff';
+X.fillText('TOKEN FLOW SIMULATION',20,24);
+X.font='10px monospace';
+X.fillStyle='#6bff6b';X.fillText('DETECTED: '+simParticles.filter(function(p){return p.detected}).length,20,44);
+X.fillStyle='#ff4444';X.fillText('FRAUD: '+simParticles.filter(function(p){return!p.detected}).length,20,58);
+X.fillStyle='#ffd93d';X.fillText('ACTIVE PARTICLES: '+simParticles.length,20,72);
+document.getElementById('hudL').textContent='PARTICLES: '+simParticles.length+' | AVG HOPS: '+((simParticles.length>0)?(simParticles.reduce(function(a,p){return a+p.hops},0)/simParticles.length).toFixed(1):'0');
+document.getElementById('hudR').textContent='DETECTION RATE: '+(simParticles.length>0?(simParticles.filter(function(p){return p.detected}).length/simParticles.length*100|0):0)+'%';
+}
+
+// Ambient particles
+function drawAmbient(){
+for(var i=0;i<ambParticles.length;i++){
+var p=ambParticles[i];
+p.x+=p.vx;p.y+=p.vy;
+if(p.x<0)p.x=W;if(p.x>W)p.x=0;
+if(p.y<0)p.y=H;if(p.y>H)p.y=0;
+X.beginPath();X.arc(p.x,p.y,p.size,0,Math.PI*2);
+X.fillStyle='#00d4ff';X.globalAlpha=p.alpha;X.fill();X.globalAlpha=1;
+}
+}
+
+// Scan line effect
+function drawScanLine(){
+var sy=(time*0.05)%H;
+X.fillStyle='rgba(0,212,255,0.03)';
+X.fillRect(0,sy-2,W,4);
+}
+
+// Main loop
+function loop(){
+time++;frame++;
+X.fillStyle='#0a0e17';X.fillRect(0,0,W,H);
+drawAmbient();drawScanLine();
+if(MODE===0)drawNetwork();
+else if(MODE===1)drawTimeline();
+else if(MODE===2)drawRadar();
+else if(MODE===3)drawSimulation();
+requestAnimationFrame(loop);
+}
+addLog('System initialized — Token Relay Market Visualizer');
+addLog('Load complete: '+nodes.length+' nodes, '+chains.length+' chains');
+requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
